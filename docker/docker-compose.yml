@@ -1,0 +1,85 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka-init
+    depends_on:
+      - kafka
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      "
+      echo 'Waiting for Kafka to be ready...'
+      cub kafka-ready -b kafka:9092 1 30
+      kafka-topics --create --if-not-exists --topic test-topic --bootstrap-server kafka:9092 --partitions 1 --replication-factor 1
+      kafka-topics --create --if-not-exists --topic office-input --bootstrap-server kafka:9092 --partitions 1 --replication-factor 1
+      kafka-topics --create --if-not-exists --topic office-activity --bootstrap-server kafka:9092 --partitions 1 --replication-factor 1
+      kafka-topics --create --if-not-exists --topic office-no-activity --bootstrap-server kafka:9092 --partitions 1 --replication-factor 1
+      echo 'Kafka topics created!'
+      "
+
+  es:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.10
+    container_name: es
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms1g -Xmx1g"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:7.17.10
+    container_name: kibana
+    depends_on:
+      - es
+    environment:
+      - ELASTICSEARCH_HOSTS=http://es:9200
+    ports:
+      - "5601:5601"
+
+  spark-app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: spark-app
+    depends_on:
+      - kafka
+      - es
+    volumes:
+      - ../src:/app
+      - ../data/KETI:/opt/final_project/KETI
+      - ml_model_data:/opt/spark/ml_model
+      - training_csv_data:/opt/data-generator/input
+    tty: true
+    stdin_open: true
+
+volumes:
+  es_data:
+  ml_model_data:
+  training_csv_data:
+
