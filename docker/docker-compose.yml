@@ -22,12 +22,18 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD", "cub", "kafka-ready", "-b", "localhost:9092", "1", "5"]
+      interval: 10s
+      timeout: 6s
+      retries: 10
 
   kafka-init:
     image: confluentinc/cp-kafka:7.5.0
     container_name: kafka-init
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     entrypoint: ["/bin/sh", "-c"]
     command: |
       "
@@ -51,12 +57,18 @@ services:
       - "9200:9200"
     volumes:
       - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 6s
+      retries: 20
 
   kibana:
     image: docker.elastic.co/kibana/kibana:7.17.10
     container_name: kibana
     depends_on:
-      - es
+      es:
+        condition: service_healthy
     environment:
       - ELASTICSEARCH_HOSTS=http://es:9200
     ports:
@@ -68,8 +80,10 @@ services:
       dockerfile: docker/Dockerfile
     container_name: spark-app
     depends_on:
-      - kafka
-      - es
+      kafka-init:
+        condition: service_completed_successfully
+      es:
+        condition: service_healthy
     volumes:
       - ../src:/app
       - ../data/KETI:/opt/final_project/KETI

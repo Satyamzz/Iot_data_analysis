@@ -6,7 +6,14 @@ import findspark
 from pyspark.ml.classification import LogisticRegressionModel
 from pyspark.ml.feature import VectorAssembler
 from pyspark.sql import SparkSession, functions as F
-from pyspark.sql.types import FloatType, IntegerType
+from pyspark.sql.types import (
+    FloatType,
+    LongType,
+    StringType,
+    StructField,
+    StructType,
+    TimestampType,
+)
 
 findspark.init("/opt/spark")
 
@@ -58,19 +65,26 @@ except Exception as e:
     logger.error("Kafka connection error: %s", str(e))
     sys.exit(1)
 
-# Data transformations
-logger.info("Starting data transformations.")
+# Data transformations: office-input contains JSON produced by stream_reader.py.
+logger.info("Parsing JSON sensor messages from office-input.")
 
-df2 = df.selectExpr("CAST(value AS STRING)")
+schema = StructType(
+    [
+        StructField("event_ts_min", TimestampType(), True),
+        StructField("ts_min_bignt", LongType(), True),
+        StructField("room", StringType(), True),
+        StructField("co2", FloatType(), True),
+        StructField("light", FloatType(), True),
+        StructField("temp", FloatType(), True),
+        StructField("humidity", FloatType(), True),
+        StructField("pir", FloatType(), True),
+    ]
+)
+
 df3 = (
-    df2.withColumn("timestamp", F.split(F.col("value"), ",")[0])
-    .withColumn("ts_min_bignt", F.split(F.col("value"), ",")[1].cast(IntegerType()))
-    .withColumn("room", F.split(F.col("value"), ",")[2])
-    .withColumn("co2", F.split(F.col("value"), ",")[3].cast(FloatType()))
-    .withColumn("light", F.split(F.col("value"), ",")[4].cast(FloatType()))
-    .withColumn("temp", F.split(F.col("value"), ",")[5].cast(FloatType()))
-    .withColumn("humidity", F.split(F.col("value"), ",")[6].cast(FloatType()))
-    .withColumn("pir", F.split(F.col("value"), ",")[7].cast(FloatType()))
+    df.selectExpr("CAST(value AS STRING) AS json_value")
+    .select(F.from_json(F.col("json_value"), schema).alias("data"))
+    .select("data.*")
 )
 
 # Create feature vector

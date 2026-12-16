@@ -76,12 +76,6 @@ try:
         max_retries=3,
     )
 
-    # Check and delete old index
-    if es.indices.exists(index="office_input"):
-        logger.warning("Found existing index 'office_input'; deleting.")
-        es.indices.delete(index="office_input")
-        time.sleep(2)
-
     # New index mapping
     index_mapping = {
         "mappings": {
@@ -103,8 +97,11 @@ try:
         },
     }
 
-    es.indices.create(index="office_input", body=index_mapping)
-    logger.info("Elasticsearch index 'office_input' created successfully.")
+    if es.indices.exists(index="office_input"):
+        logger.info("Elasticsearch index 'office_input' already exists; preserving it.")
+    else:
+        es.indices.create(index="office_input", body=index_mapping)
+        logger.info("Elasticsearch index 'office_input' created successfully.")
 
 except Exception as e:
     logger.error("Elasticsearch configuration error: %s", str(e))

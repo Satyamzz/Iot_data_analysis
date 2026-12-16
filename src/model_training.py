@@ -7,6 +7,7 @@ pyrefly: ignore[missing-import]
 import findspark
 import pyspark.sql.functions as F
 from pyspark.ml.classification import LogisticRegression
+from pyspark.ml.evaluation import MulticlassClassificationEvaluator
 from pyspark.ml.feature import VectorAssembler
 from pyspark.sql import SparkSession
 from pyspark.sql.types import FloatType, IntegerType, StringType, StructField, StructType
@@ -87,7 +88,14 @@ def main() -> None:
         inputCols=["co2", "light", "temp", "humidity"],
         outputCol="features",
     )
-    training_data = assembler.transform(df)
+    training_data = assembler.transform(df).select("features", "label")
+    train_data, test_data = training_data.randomSplit([0.8, 0.2], seed=42)
+    train_count = train_data.count()
+    test_count = test_data.count()
+    if train_count == 0 or test_count == 0:
+        logger.error("Not enough records for an 80/20 train/test split.")
+        spark.stop()
+        sys.exit(1)
 
     logger.info("Training LogisticRegression model (maxIter=10).")
     try:
@@ -96,7 +104,7 @@ def main() -> None:
             labelCol="label",
             maxIter=10,
         )
-        model = lr.fit(training_data)
+        model = lr.fit(train_data)
         model.write().overwrite().save(model_path)
         logger.info("Model saved to %s", model_path)
     except Exception as exc:
@@ -104,17 +112,25 @@ def main() -> None:
         spark.stop()
         sys.exit(1)
 
-    logger.info("Evaluating model on training dataset.")
-    predictions = model.transform(training_data)
-    total = predictions.count()
-    correct = predictions.filter(F.col("prediction") == F.col("label")).count()
-    accuracy = (correct / total) * 100 if total > 0 else 0.0
+    logger.info("Evaluating model on held-out test data.")
+    predictions = model.transform(test_data)
+    accuracy = MulticlassClassificationEvaluator(
+        labelCol="label", predictionCol="prediction", metricName="accuracy"
+    ).evaluate(predictions)
+    precision = MulticlassClassificationEvaluator(
+        labelCol="label", predictionCol="prediction", metricName="weightedPrecision"
+    ).evaluate(predictions)
+    recall = MulticlassClassificationEvaluator(
+        labelCol="label", predictionCol="prediction", metricName="weightedRecall"
+    ).evaluate(predictions)
 
     logger.info(
-        "Evaluation complete - Total Records: %d | Correct Predictions: %d | Accuracy: %.2f%%",
-        total,
-        correct,
-        accuracy,
+        "Held-out evaluation - Train records: %d | Test records: %d | Accuracy: %.2f%% | Weighted precision: %.2f%% | Weighted recall: %.2f%%",
+        train_count,
+        test_count,
+        accuracy * 100,
+        precision * 100,
+        recall * 100,
     )
 
     spark.stop()
