@@ -1,0 +1,12 @@
+# Install from Ubuntu/WSL2 with: python -m pip install -r requirements-gpu.txt
+tensorflow[and-cuda]
+numpy
+pandas
+scikit-learn
+imbalanced-learn
+matplotlib
+plotly
+librosa
+kagglehub
+jupyterlab
+ipykernel

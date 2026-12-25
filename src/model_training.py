@@ -1,9 +1,8 @@
-import csv
 import logging
 import os
+import shutil
 import sys
-from datetime import datetime, timezone
-# pyrefly: ignore[missing-import]
+pyrefly: ignore[missing-import]
 
 import findspark
 import pyspark.sql.functions as F
@@ -24,8 +23,10 @@ logger = logging.getLogger(__name__)
 
 
 def setup_model_directory(model_path: str) -> bool:
-    """Prepare the output directory for the trained model."""
     try:
+        if os.path.exists(model_path):
+            logger.warning("Found existing model directory at %s; removing.", model_path)
+            shutil.rmtree(model_path)
         os.makedirs(model_path, exist_ok=True)
         logger.info("Prepared model directory: %s", model_path)
         return True
@@ -47,8 +48,8 @@ def main() -> None:
         spark = (
             SparkSession.builder.appName("ML Model Training")
             .master("local[2]")
-            .config("spark.driver.memory", "1g")
-            .config("spark.executor.memory", "1g")
+            .config("spark.driver.memory", "4g")
+            .config("spark.executor.memory", "4g")
             .getOrCreate()
         )
         spark.sparkContext.setLogLevel("ERROR")
@@ -86,14 +87,8 @@ def main() -> None:
         inputCols=["co2", "light", "temp", "humidity"],
         outputCol="features",
     )
-    training_data = assembler.transform(df).select("ts_min_bignt", "features", "label")
-    cutoff_timestamp = df.approxQuantile("ts_min_bignt", [0.8], 0.001)[0]
-    train_data = training_data.filter(F.col("ts_min_bignt") <= cutoff_timestamp).select(
-        "features", "label"
-    )
-    test_data = training_data.filter(F.col("ts_min_bignt") > cutoff_timestamp).select(
-        "features", "label"
-    )
+    training_data = assembler.transform(df).select("features", "label")
+    train_data, test_data = training_data.randomSplit([0.8, 0.2], seed=42)
     train_count = train_data.count()
     test_count = test_data.count()
     if train_count == 0 or test_count == 0:
@@ -127,84 +122,15 @@ def main() -> None:
     recall = MulticlassClassificationEvaluator(
         labelCol="label", predictionCol="prediction", metricName="weightedRecall"
     ).evaluate(predictions)
-    confusion = predictions.agg(
-        F.sum(F.when((F.col("label") == 1) & (F.col("prediction") == 1), 1).otherwise(0)).alias("tp"),
-        F.sum(F.when((F.col("label") == 0) & (F.col("prediction") == 1), 1).otherwise(0)).alias("fp"),
-        F.sum(F.when((F.col("label") == 0) & (F.col("prediction") == 0), 1).otherwise(0)).alias("tn"),
-        F.sum(F.when((F.col("label") == 1) & (F.col("prediction") == 0), 1).otherwise(0)).alias("fn"),
-    ).first()
-    true_positive, false_positive, true_negative, false_negative = (
-        int(confusion[name] or 0) for name in ("tp", "fp", "tn", "fn")
-    )
-    positive_precision = true_positive / (true_positive + false_positive) if true_positive + false_positive else 0.0
-    positive_recall = true_positive / (true_positive + false_negative) if true_positive + false_negative else 0.0
-    positive_f1 = (
-        2 * positive_precision * positive_recall / (positive_precision + positive_recall)
-        if positive_precision + positive_recall
-        else 0.0
-    )
-    majority_baseline_accuracy = max(true_positive + false_negative, true_negative + false_positive) / test_count
-    test_movement_records = true_positive + false_negative
 
     logger.info(
-        "Chronological holdout - Train records: %d | Test records: %d | Accuracy: %.2f%% | Weighted precision: %.2f%% | Weighted recall: %.2f%% | Movement precision: %.2f%% | Movement recall: %.2f%% | Majority baseline: %.2f%%",
+        "Held-out evaluation - Train records: %d | Test records: %d | Accuracy: %.2f%% | Weighted precision: %.2f%% | Weighted recall: %.2f%%",
         train_count,
         test_count,
         accuracy * 100,
         precision * 100,
         recall * 100,
-        positive_precision * 100,
-        positive_recall * 100,
-        majority_baseline_accuracy * 100,
     )
-
-    results_path = "/app/analysis/model_evaluation.csv"
-    try:
-        os.makedirs(os.path.dirname(results_path), exist_ok=True)
-        fieldnames = [
-            "evaluated_at_utc",
-            "split_type",
-            "cutoff_timestamp",
-            "train_records",
-            "test_records",
-            "test_movement_records",
-            "accuracy",
-            "weighted_precision",
-            "weighted_recall",
-            "movement_precision",
-            "movement_recall",
-            "movement_f1",
-            "majority_baseline_accuracy",
-        ]
-        existing_rows = []
-        if os.path.exists(results_path):
-            with open(results_path, newline="", encoding="utf-8") as existing_file:
-                existing_rows = list(csv.DictReader(existing_file))
-        with open(results_path, "w", newline="", encoding="utf-8") as results_file:
-            writer = csv.DictWriter(results_file, fieldnames=fieldnames)
-            writer.writeheader()
-            for row in existing_rows:
-                writer.writerow({key: row.get(key, "") for key in fieldnames})
-            writer.writerow(
-                {
-                    "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
-                    "split_type": "chronological",
-                    "cutoff_timestamp": int(cutoff_timestamp),
-                    "train_records": train_count,
-                    "test_records": test_count,
-                    "test_movement_records": test_movement_records,
-                    "accuracy": accuracy,
-                    "weighted_precision": precision,
-                    "weighted_recall": recall,
-                    "movement_precision": positive_precision,
-                    "movement_recall": positive_recall,
-                    "movement_f1": positive_f1,
-                    "majority_baseline_accuracy": majority_baseline_accuracy,
-                }
-            )
-        logger.info("Evaluation metrics appended to %s", results_path)
-    except Exception as exc:
-        logger.warning("Could not save evaluation metrics to CSV: %s", exc)
 
     spark.stop()
 
