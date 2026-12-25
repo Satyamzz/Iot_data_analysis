@@ -87,6 +87,7 @@ services:
     volumes:
       - ../src:/app
       - ../data/KETI:/opt/final_project/KETI
+      - ../analysis:/app/analysis
       - ml_model_data:/opt/spark/ml_model
       - training_csv_data:/opt/data-generator/input
     tty: true

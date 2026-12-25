@@ -56,50 +56,75 @@ def process_room_data(spark, room_name, directory_path, save_training=False, is_
             ]
         )
 
+        full_path = os.path.join(directory_path, room_name, "full.csv")
         dataframes = {}
-        for sensor_type, filename in sensor_files.items():
-            file_path = os.path.join(directory_path, room_name, filename)
-
-            if not os.path.exists(file_path):
-                logger.warning("[Room %s] %s not found.", room_name, filename)
-                continue
-
-            logger.info("[Room %s] Reading %s.", room_name, filename)
-
-            df = spark.read.option("delimiter", ",").schema(schema).csv(file_path)
-            df = (
-                df.withColumn("ts_min_bignt", F.trim(F.col("ts_min_bignt")))
-                .withColumn("sensor_value", F.trim(F.col("sensor_value")))
-                .withColumnRenamed("sensor_value", sensor_type)
+        if os.path.exists(full_path):
+            logger.info("[Room %s] Reading joined full.csv.", room_name)
+            full_schema = StructType(
+                [
+                    StructField("timestamp", StringType(), True),
+                    StructField("co2", StringType(), True),
+                    StructField("humidity", StringType(), True),
+                    StructField("light", StringType(), True),
+                    StructField("pir", StringType(), True),
+                    StructField("temperature", StringType(), True),
+                ]
             )
+            full = spark.read.option("header", "true").schema(full_schema).csv(full_path)
+            df = full.select(
+                F.date_format(
+                    F.to_timestamp("timestamp", "yyyy-MM-dd HH:mm:ss"),
+                    "yyyy-MM-dd HH:mm:ss",
+                ).alias("event_ts_min"),
+                F.unix_timestamp("timestamp", "yyyy-MM-dd HH:mm:ss").cast(LongType()).alias("ts_min_bignt"),
+                F.lit(room_name).alias("room"),
+                F.col("co2").cast("double").alias("co2"),
+                F.col("light").cast("double").alias("light"),
+                F.col("temperature").cast("double").alias("temp"),
+                F.col("humidity").cast("double").alias("humidity"),
+                F.col("pir").cast("double").alias("pir"),
+            ).orderBy("ts_min_bignt")
+        else:
+            for sensor_type, filename in sensor_files.items():
+                file_path = os.path.join(directory_path, room_name, filename)
 
-            df.createOrReplaceTempView(f"df_{sensor_type}")
-            dataframes[sensor_type] = df
+                if not os.path.exists(file_path):
+                    logger.warning("[Room %s] %s not found.", room_name, filename)
+                    continue
 
-            logger.info("[Room %s] %s sensor prepared.", room_name, sensor_type)
+                logger.info("[Room %s] Reading %s.", room_name, filename)
 
-        logger.info("[Room %s] Merging sensor data.", room_name)
+                sensor_df = spark.read.option("delimiter", ",").schema(schema).csv(file_path)
+                sensor_df = (
+                    sensor_df.withColumn("ts_min_bignt", F.trim(F.col("ts_min_bignt")))
+                    .withColumn("sensor_value", F.trim(F.col("sensor_value")))
+                    .withColumnRenamed("sensor_value", sensor_type)
+                )
 
-        query = f"""
-        SELECT
-            FROM_UNIXTIME(CAST(df_co2.ts_min_bignt AS BIGINT)) as event_ts_min,
-            df_co2.ts_min_bignt,
-            '{room_name}' as room,
-            CAST(df_co2.co2 AS DOUBLE) as co2,
-            CAST(df_light.light AS DOUBLE) as light,
-            CAST(df_temperature.temperature AS DOUBLE) as temp,
-            CAST(df_humidity.humidity AS DOUBLE) as humidity,
-            CAST(df_pir.pir AS DOUBLE) as pir
-        FROM df_co2
-            INNER JOIN df_humidity USING(ts_min_bignt)
-            INNER JOIN df_light USING(ts_min_bignt)
-            INNER JOIN df_pir USING(ts_min_bignt)
-            INNER JOIN df_temperature USING(ts_min_bignt)
-        ORDER BY ts_min_bignt
-        """
+                sensor_df.createOrReplaceTempView(f"df_{sensor_type}")
+                dataframes[sensor_type] = sensor_df
+                logger.info("[Room %s] %s sensor prepared.", room_name, sensor_type)
 
-        df = spark.sql(query)
-        df = df.withColumn("ts_min_bignt", F.col("ts_min_bignt").cast(LongType()))
+            logger.info("[Room %s] Merging sensor data.", room_name)
+            query = f"""
+            SELECT
+                FROM_UNIXTIME(CAST(df_co2.ts_min_bignt AS BIGINT)) as event_ts_min,
+                df_co2.ts_min_bignt,
+                '{room_name}' as room,
+                CAST(df_co2.co2 AS DOUBLE) as co2,
+                CAST(df_light.light AS DOUBLE) as light,
+                CAST(df_temperature.temperature AS DOUBLE) as temp,
+                CAST(df_humidity.humidity AS DOUBLE) as humidity,
+                CAST(df_pir.pir AS DOUBLE) as pir
+            FROM df_co2
+                INNER JOIN df_humidity USING(ts_min_bignt)
+                INNER JOIN df_light USING(ts_min_bignt)
+                INNER JOIN df_pir USING(ts_min_bignt)
+                INNER JOIN df_temperature USING(ts_min_bignt)
+            ORDER BY ts_min_bignt
+            """
+            df = spark.sql(query)
+            df = df.withColumn("ts_min_bignt", F.col("ts_min_bignt").cast(LongType()))
 
         COLUMNS_TO_SEND = [
             "event_ts_min",
@@ -173,12 +198,12 @@ def main():
         spark = (
             SparkSession.builder.appName("Sensor Data Reader")
             .master("local[2]")
-            .config("spark.driver.memory", "2g")
-            .config("spark.executor.memory", "2g")
+            .config("spark.driver.memory", "1g")
+            .config("spark.executor.memory", "1g")
             .config("spark.sql.shuffle.partitions", "10")
             .config("spark.default.parallelism", "10")
             .config("spark.memory.offHeap.enabled", "true")
-            .config("spark.memory.offHeap.size", "1g")
+            .config("spark.memory.offHeap.size", "512m")
             .config("spark.jars.packages", "org.apache.spark:spark-sql-kafka-0-10_2.12:3.4.1")
             .getOrCreate()
         )

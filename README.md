@@ -65,3 +65,7 @@ docker compose -f docker/docker-compose.yml down
 - `office-activity`: predictions classified as movement.
 - `office-no-activity`: predictions classified as no movement.
 - `test-topic`: reserved for connection checks.
+
+## EDA and model results
+
+See [analysis/README.md](analysis/README.md) for EDA visuals, summary statistics, the joined sensor snapshot, and instructions for saving model evaluation metrics.

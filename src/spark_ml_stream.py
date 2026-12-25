@@ -34,8 +34,8 @@ try:
     spark = (
         SparkSession.builder.appName("ML Stream Processing")
         .master("local[2]")
-        .config("spark.driver.memory", "4g")
-        .config("spark.executor.memory", "4g")
+        .config("spark.driver.memory", "1g")
+        .config("spark.executor.memory", "1g")
         .config("spark.sql.shuffle.partitions", "10")
         .config("spark.default.parallelism", "10")
         .config("spark.network.timeout", "800s")
